@@ -7,7 +7,9 @@ set -eu
 
 dest=$1
 shift
+# from the kernel command line, or if the boot loader does not tell it there, the active one of the partition table
 slot=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^androidboot\.slot_suffix=_\([ab]\)$/\1/p')
+[ -n "$slot" ] || slot=$(qbootctl -x 2> /dev/null | sed -n 's/^_\([ab]\)$/\1/p') || true
 case $slot in
 a) slots="a b" ;;
 b) slots="b a" ;;

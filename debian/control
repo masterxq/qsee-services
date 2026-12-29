@@ -9,7 +9,7 @@ Homepage: https://github.com/masterxq/qsee-services
 
 Package: qsee-services
 Architecture: arm64
-Depends: ${shlibs:Depends}, ${misc:Depends}, python3 (>= 3.11), udev
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3 (>= 3.11), qbootctl, udev
 Recommends: fprintd
 Description: fingerprint sensor of the OnePlus 6 in the Qualcomm secure world
  Services that talk to the applications of the secure world (QSEE) of the
