@@ -122,16 +122,17 @@ class App:
     def send(self, req, rsp_len, payload=None, patch_off=0):
         """The physical address of the Shm @payload is put into the request."""
         self.check(req)
-        if len(req) + rsp_len > self.io.size:
+        rsp_off = (len(req) + 63) & ~63
+        if rsp_off + rsp_len > self.io.size:
             raise ValueError("request too long")
         params = [(ATTR_MEMREF_INPUT, 0, len(req), self.io.id),
-                  (ATTR_MEMREF_OUTPUT, len(req), rsp_len, self.io.id)]
+                  (ATTR_MEMREF_OUTPUT, rsp_off, rsp_len, self.io.id)]
         if payload:
             params += [(ATTR_VALUE_INPUT, patch_off, 4, 0),
                        (ATTR_MEMREF_INOUT, 0, payload.size, payload.id)]
         self.io.write(0, req)
         try:
             self.tee.invoke(self.session, params)
-            return self.io.read(len(req), rsp_len)
+            return self.io.read(rsp_off, rsp_len)
         finally:
             self.io.zero()

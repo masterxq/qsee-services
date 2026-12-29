@@ -12,3 +12,4 @@ ${CC:-cc} -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations -o "$
 python3 allowed.py
 python3 lines.py "$work/lines"
 python3 daemon.py "$work/daemon"
+python3 backend.py "$work/backend"

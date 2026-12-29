@@ -35,6 +35,7 @@ CMD_ENROLL = 1007
 CMD_POST_ENROLL = 1008
 CMD_CANCEL = 1009
 CMD_AUTHENTICATE = 1010
+CMD_AUTHENTICATOR_ID = 1011
 CMD_SAVE = 1012                 # writes a template
 CMD_REMOVE = 1013               # deletes a template
 CMD_SET_GROUP = 1014            # may write calibration data
@@ -44,8 +45,8 @@ CMD_AUTHENTICATE_FINISH = 1087  # may update the template
 
 ALLOWED = {(OP_KEY, CMD_SET_KEY)} | {(OP_USER, cmd) for cmd in (
     CMD_DETECT, CMD_INIT, CMD_INIT_FINISHED, CMD_PRE_ENROLL, CMD_ENROLL, CMD_POST_ENROLL,
-    CMD_CANCEL, CMD_AUTHENTICATE, CMD_SAVE, CMD_REMOVE, CMD_SET_GROUP, CMD_ENUMERATE,
-    CMD_IRQ, CMD_AUTHENTICATE_FINISH)}
+    CMD_CANCEL, CMD_AUTHENTICATE, CMD_AUTHENTICATOR_ID, CMD_SAVE, CMD_REMOVE, CMD_SET_GROUP,
+    CMD_ENUMERATE, CMD_IRQ, CMD_AUTHENTICATE_FINISH)}
 
 IRQ_FINGER_DOWN, IRQ_FINGER_UP, IRQ_IMAGE = 1 << 1, 1 << 2, 1 << 7
 IRQ_RESET_FAILED = 1 << 18 | 1 << 30 | 1 << 31
@@ -132,6 +133,11 @@ class Goodix:
         data = self._cmd(CMD_ENUMERATE, 0xB4)
         groups, fingers = struct.unpack_from("<10I", data, 4), struct.unpack_from("<10I", data, 0x2C)
         return [f for g, f in zip(groups, fingers) if f and g == self.group]
+
+    def authenticator_id(self):
+        """Changes with every finger that is added and is in the auth token of a
+        match. Without a finger it means nothing."""
+        return struct.unpack_from("<Q", self._cmd(CMD_AUTHENTICATOR_ID, 0x68))[0]
 
     def event(self):
         """Handle an interrupt"""

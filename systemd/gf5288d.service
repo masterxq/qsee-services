@@ -1,5 +1,5 @@
 [Unit]
-Description=Fingerprint sensor of the OnePlus 6
+Description=Fingerprint sensor, Gatekeeper and keys of the OnePlus 6
 ConditionFirmware=device-tree-compatible(oneplus,enchilada)
 BindsTo=qseecom-supplicant.service
 After=qseecom-supplicant.service
@@ -9,13 +9,16 @@ StartLimitBurst=5
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/python3 -I /usr/lib/gf5288d/gf5288d.py ${RUNTIME_DIRECTORY}/socket ${STATE_DIRECTORY} /run/qseecom-supplicant/rpmb
+ExecStart=/usr/bin/python3 -I /usr/lib/gf5288d/gf5288d.py ${RUNTIME_DIRECTORY}/socket ${STATE_DIRECTORY} /run/qseecom-supplicant/rpmb ${RUNTIME_DIRECTORY}
 RuntimeDirectory=gf5288d
 RuntimeDirectoryMode=0700
 StateDirectory=gf5288d
 StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=5
+# it sees passwords and keys
+LimitCORE=0
+MemorySwapMax=0
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
