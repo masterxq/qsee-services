@@ -13,7 +13,7 @@ is the OnePlus 6, the first application its Goodix GF5288 fingerprint sensor.
                                                        qseecom-supplicant - /dev/teepriv* -'
 
 The kernel needs the driver `CONFIG_TEE_QSEECOM` ([masterxq/linux](https://github.com/masterxq/linux)). A udev rule starts the
-services when its device appears.
+services when its device appears. With `CONFIG_ONEPLUS_FINGERPRINT` a touch also wakes the phone from sleep.
 
 ## What stays on the phone
 

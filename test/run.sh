@@ -10,4 +10,5 @@ sh -n ../src/fetch-firmware
 ${CC:-cc} -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations -o "$work/rpmb" rpmb.c -lpthread
 "$work/rpmb"
 python3 allowed.py
+python3 lines.py "$work/lines"
 python3 daemon.py "$work/daemon"
