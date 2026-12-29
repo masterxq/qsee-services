@@ -48,20 +48,23 @@ def km(req, _):
         return struct.pack("<iII", 0, 12, 69) + struct.pack("<BQ", 0, ch) + bytes(60)
     return struct.pack("<iII", 0, 0, 0)
 
-S = {"op": 0, "left": 0, "ch": 0, "num": 0, "fid": 0, "down": False}
+# lock: finger down, commands take effect after it has left (next); wait: 1087 is missing after a match
+S = {"op": 0, "left": 0, "ch": 0, "num": 0, "fid": 0, "down": False, "lock": False, "next": 0, "wait": False, "study": False, "studies": 0}
 def gf(req, b):
     op, cmd = struct.unpack_from("<4xI8xI", req); SENT.append(("gfp5288", cmd)); e = fail(cmd)
     ans = lambda err=0, st=0: struct.pack("<Ii", err, st)
     if e == "status": return ans(0, -1)
     if e: return ans(e)
     P = lambda f, o=0: struct.unpack_from(f, b.b, 0x60 + o)
-    if cmd == 1000: QUEUE.clear(); S["down"] = False      # resets the sensor
+    if cmd == 1000: QUEUE.clear(); S.update(down=False, op=0, lock=False, wait=False, study=False)      # resets the sensor
     elif cmd == 1006: S["ch"] = int.from_bytes(os.urandom(8), "little"); b.write(0x60, struct.pack("<Q", S["ch"]))
     elif cmd == 1007:
         assert struct.unpack_from("<Q", b.b, 0x69 + 1)[0] == S["ch"]; S.update(op=1, left=STATE.get("stages", 16), fid=int.from_bytes(os.urandom(4), "little") | 1)
     elif cmd == 1008: S["ch"] = 0
-    elif cmd == 1009: S["op"] = 0; time.sleep(STATE.get("slow", 0)); say("cancelled")
-    elif cmd == 1010: assert not S["op"], "authenticate during an operation"; S.update(op=2, num=P("<Q", 8)[0])
+    elif cmd == 1009: S["next" if S["lock"] else "op"] = 0; time.sleep(STATE.get("slow", 0)); say("cancelled")
+    elif cmd == 1010:
+        k = "next" if S["lock"] else "op"; assert not S[k], "authenticate during an operation"; S[k] = 2; S["num"] = P("<Q", 8)[0]
+    elif cmd == 1087: assert S["wait"]; S.update(wait=False, study=True, next=0)
     elif cmd == 1012: store(load() + [P("<II")[1]])
     elif cmd == 1013:
         f = P("<II")[1]
@@ -79,19 +82,26 @@ def gf(req, b):
 def irq(b):
     frame = struct.unpack("<I", b.read(0x4517C, 4))[0]
     ev = QUEUE[0] if QUEUE else "none"
-    if ev == "up": QUEUE.pop(0); b.write(0x60, struct.pack("<II", 4, 0)); return 0
+    if S["wait"]: b.write(0x60, struct.pack("<II", 0, 0)); return 0      # not armed again
+    if ev == "up":
+        QUEUE.pop(0); b.write(0x60, struct.pack("<II", 4, S["op"])); S["studies"] += S["study"]; S["study"] = False
+        if S["lock"]: S.update(lock=False, op=S["next"])
+        return 0
     if ev == "none": b.write(0x60, struct.pack("<II", 0, 0)); return 0
     if frame == 1 and not S["down"]:            # first call: finger down, wants a second one
-        S["down"] = True; b.write(0x60, struct.pack("<II", 2, 0)); b.write(0x4517C, struct.pack("<I", 2)); return 0
+        S["down"] = True
+        if not S["lock"]: S.update(lock=True, next=S["op"])
+        b.write(0x60, struct.pack("<II", 2, 0)); b.write(0x4517C, struct.pack("<I", 2)); return 0
     assert frame == 2; S["down"] = False; QUEUE.pop(0)
     b.write(0x60, struct.pack("<II", 1 << 7, 0))
+    if ev == "mistake": b.write(0x6D, b"\1"); return 1006
     if ev.startswith("err"): return int(ev[3:])
     if S["op"] == 1:
         S["left"] -= 1; b.write(0x44EC8, struct.pack("<IIH", 0, S["fid"], S["left"])); return 0
     if S["op"] == 2:
-        fid = int(ev[5:]) if ev.startswith("match") else 0
+        fid = int(ev[5:]) if ev.startswith(("match", "stale")) else 0
         if not fid: return 1006
-        num = S["num"] ^ (1 if ev.endswith("9999") else 0)
+        S["wait"] = True; num = S["num"] ^ ev.startswith("stale")
         b.write(0x64, struct.pack("<I", 2)); b.write(0x44EC8, struct.pack("<IIH", 0, fid, 0))
         b.write(0x44F2C, struct.pack("<BQ", 0, num) + bytes(16) + struct.pack(">I", 2) + bytes(8) + b"M" * 32); return 0
     return 0
@@ -119,6 +129,7 @@ def control():
         elif w[0] == "set": STATE[w[1]] = float(w[2]) if "." in w[2] else int(w[2])
         elif w[0] == "store": store([int(x) for x in w[1:]])
         elif w[0] == "sent": say("SENT", json.dumps(SENT)); continue
+        elif w[0] == "studies": say("STUDIES", S["studies"], int(S["lock"])); continue
         elif w[0] == "gk": say("GK", STATE["gk"]); continue
         say("DONE", line.strip())
     os._exit(0)

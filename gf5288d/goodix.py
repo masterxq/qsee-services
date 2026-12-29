@@ -56,9 +56,14 @@ ERR_NOT_MATCH = 1006
 ERR_DUPLICATE_FINGER = 1013
 ERR_TA_DEAD = 1049
 ERR_FINGER_NOT_EXIST = 1047
+ERR_INVALID_PRESS = 1052
 ERR_NOT_LIVE = 1054
+ERR_INVALID_BASE = 1058
 ERR_MATCH_RETRY = 1064
 NO_MATCH = (ERR_NOT_MATCH, ERR_NOT_LIVE, ERR_MATCH_RETRY)
+# The image without a finger, which all others are compared with, was outdated.
+# The application has taken a new one, this says nothing about the touch.
+NEW_BASE = (ERR_INVALID_PRESS, ERR_INVALID_BASE)
 
 # Errors of an image that say something about the touch, with the code of
 # "ACQ" (partial, insufficient, dirty, too slow, too fast)
@@ -67,7 +72,7 @@ QUALITY = {1011: 1, 1012: 3, 1045: 2, 1052: 2, 1058: 2, 1065: 2, 1094: 5, 1096: 
 SLOTS = 10                      # enumerate tells no more fingers
 IRQ_SIZE = 0x45188
 
-Event = collections.namedtuple("Event", "err irq op gid fid left token")
+Event = collections.namedtuple("Event", "err irq op gid fid left token mistake")
 
 
 class GoodixError(Exception):
@@ -164,7 +169,9 @@ class Goodix:
         if irq & IRQ_RESET_FAILED:
             power_reset()
         gid, fid, left = struct.unpack("<IIH", self.shm.read(0x44EC8, 10))
-        return Event(err, irq, op, gid, fid, left, self.shm.read(0x44F2C, 69))
+        # Set with ERR_NOT_MATCH if the image was too small or poor to judge.
+        mistake = self.shm.read(0x6D, 1) != b"\0"
+        return Event(err, irq, op, gid, fid, left, self.shm.read(0x44F2C, 69), mistake)
 
     def pre_enroll(self):
         """-> challenge for the auth token"""

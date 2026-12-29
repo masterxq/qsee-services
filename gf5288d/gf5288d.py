@@ -150,54 +150,44 @@ class Operation:
 class Identify(Operation):
     def start(self):
         self.result = None      # to report when the finger has left
-        self.lifting = False
-        self._arm()
-
-    def _arm(self):
-        self.lifting = False
-        self.deadline = None
         self.number = int.from_bytes(os.urandom(8), "little") | 1
-        self.gf.irq.drain()
         self.gf.authenticate(self.number)
 
-    def _lift(self, result=None):
+    def _no_match(self):
         """One touch is one attempt."""
-        self.result = result
-        self.lifting = True
+        self.result = "OK 0"
         self.deadline = time.monotonic() + LIFT_TIMEOUT
 
     def event(self, event):
-        if not self.lifting:
+        if not self.result:
             super().event(event)
         elif event.irq & goodix.IRQ_FINGER_UP:
             self.timeout()
 
     def timeout(self):
-        if self.result:
-            self.finish(self.result)
-        else:
-            self.end()
-            self._arm()
+        self.finish(self.result)
 
     def cancel(self):
         self.finish(self.result or "ERR canceled")
 
     def image(self, event):
+        if event.err:
+            log("no match: error %d%s" % (event.err, ", touched by mistake" if event.mistake else ""))
+        # After an image without a result the application stays armed and takes
+        # the next one when the finger has left and come back.
+        if event.err in goodix.NEW_BASE or event.err == goodix.ERR_NOT_MATCH and event.mistake:
+            return
         if event.err in goodix.NO_MATCH:
-            self._lift("OK 0")
+            self._no_match()
         elif event.err:
             self.client.send("ACQ %d" % self.quality(event.err))
-            self._lift()
-        elif not self._genuine(event):
-            self._lift("OK 0")
         else:
-            try:
-                self.gf.authenticate_finish(event)
-            except GoodixError as e:
-                if e.err == goodix.ERR_TA_DEAD:
-                    raise
-                log("template not updated: %s" % e)
-            self.finish("OK %d" % event.fid)
+            genuine = self._genuine(event)
+            self.dev.matched(event)
+            if genuine:
+                self.finish("OK %d" % event.fid)
+            else:
+                self._no_match()
 
     def _genuine(self, event):
         """The application puts the number of the request into the token."""
@@ -225,7 +215,6 @@ class Enroll(Operation):
         if len(self.gf.fingers()) >= goodix.SLOTS:
             self.finish("ERR nospace")
             return
-        self.gf.irq.drain()
         self.dev.rpmb.open()
         try:
             token = self.dev.keymaster.auth_token(self.gf.pre_enroll())
@@ -300,6 +289,35 @@ class Device:
 
     def restart(self):
         self.gf.start(self.keymaster.auth_token_key())
+
+    def matched(self, event):
+        """The application waits for this after every match, wanted or not."""
+        try:
+            self.gf.authenticate_finish(event)
+        except GoodixError as e:
+            if e.err == goodix.ERR_TA_DEAD:
+                raise
+            log("template not updated: %s" % e)
+
+    def interrupt(self):
+        event = self.gf.event()
+        if event.err == goodix.ERR_TA_DEAD:
+            raise GoodixError(goodix.CMD_IRQ, event.err)
+        if self.op:
+            self.op.event(event)
+        elif event.irq & goodix.IRQ_IMAGE and not event.err and event.fid and event.op in (1, 2, 3):
+            # canceled in the meantime
+            self.matched(event)
+
+    def idle(self):
+        """Without an operation the application needs its interrupts as well: it
+        learns from a match and ends the operation when the finger leaves, and
+        until then it puts off a new one."""
+        try:
+            self.interrupt()
+        except FAILURES as e:
+            log("interrupt failed: %s" % e)
+            self.restart()
 
     def begin(self, cls, client):
         self.op = cls(self, client)
@@ -389,19 +407,14 @@ class Server:
                     self.accept()
                 elif isinstance(obj, Client):
                     self.receive(obj)
-            if self.dev.gf.irq in ready:
-                # Without an operation there is nothing to ask the application for.
-                if self.dev.gf.irq.drain() and self.dev.op:
-                    self.dev.guard(self.interrupt)
+            if self.dev.gf.irq in ready and self.dev.gf.irq.drain():
+                if self.dev.op:
+                    self.dev.guard(self.dev.interrupt)
+                else:
+                    self.dev.idle()
             op = self.dev.op
             if op and op.deadline and time.monotonic() >= op.deadline:
                 self.dev.guard(op.timeout)
-
-    def interrupt(self):
-        event = self.dev.gf.event()
-        if event.err == goodix.ERR_TA_DEAD:
-            raise GoodixError(goodix.CMD_IRQ, event.err)
-        self.dev.op.event(event)
 
     def accept(self):
         try:
