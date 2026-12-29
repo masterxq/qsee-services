@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/buildtools.mk
+include /usr/share/dpkg/buildflags.mk
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -o build/qseecom-supplicant src/qseecom-supplicant.c $(LDFLAGS) -lpthread
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	test/run.sh
+endif
+
+# started by the udev rule, with the device of the kernel driver
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+override_dh_clean:
+	dh_clean
+	rm -rf build
+
+execute_after_dh_install:
+	install -D -m 644 systemd/fprintd-gf5288d.conf \
+		debian/qsee-services/usr/lib/systemd/system/fprintd.service.d/gf5288d.conf

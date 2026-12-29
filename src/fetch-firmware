@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# fetch-firmware DESTINATION NAME...: copy trusted applications (NAME.mdt, NAME.bNN) from the modem partition of the
+# phone, which is only read. They are proprietary and no part of any package. The slot is the one the phone runs from:
+# its boot loader has started the secure world of the same slot. The other one is only the way out if it lacks a file.
+set -eu
+
+dest=$1
+shift
+slot=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^androidboot\.slot_suffix=_\([ab]\)$/\1/p')
+case $slot in
+a) slots="a b" ;;
+b) slots="b a" ;;
+*) slots="a b" ;;
+esac
+
+mnt=$(mktemp -d /run/fetch-firmware.XXXXXX)
+new=
+cleanup() {
+	umount "$mnt" 2> /dev/null || true
+	rmdir "$mnt"
+	[ -z "$new" ] || rm -rf "$new"
+}
+trap cleanup EXIT
+mkdir -p "$dest"
+new=$(mktemp -d "$dest/.fetch.XXXXXX")
+
+for s in $slots; do
+	mount -t vfat -o ro,nosuid,nodev,noexec "/dev/disk/by-partlabel/modem_$s" "$mnt" || continue
+	for name; do
+		if ! cp "$mnt/image/$name".mdt "$mnt/image/$name".b[0-9][0-9] "$new/"; then
+			umount "$mnt"
+			continue 2
+		fi
+	done
+	umount "$mnt"
+	chmod 644 "$new"/*
+	# the .mdt last: with it the application counts as there
+	for name; do
+		mv "$new/$name".b[0-9][0-9] "$dest/"
+	done
+	sync -f "$dest"
+	for name; do
+		mv "$new/$name.mdt" "$dest/"
+	done
+	echo "$*: from slot $s"
+	exit 0
+done
+echo "$*: not found on the modem partitions" >&2
+exit 1

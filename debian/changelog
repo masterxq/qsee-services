@@ -1,0 +1,5 @@
+qsee-services (0.1.0) forky; urgency=medium
+
+  * First version: fingerprint sensor of the OnePlus 6.
+
+ -- masterxq <masterxq@users.noreply.github.com>  Tue, 29 Dec 2026 12:00:00 +0100

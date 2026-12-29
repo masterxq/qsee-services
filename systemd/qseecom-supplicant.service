@@ -1,0 +1,26 @@
+[Unit]
+Description=Callbacks of the Qualcomm secure world, keeps the fingerprint application loaded
+ConditionFirmware=device-tree-compatible(oneplus,enchilada)
+Requires=qsee-firmware.service
+After=qsee-firmware.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+# RPMB is shared with Android and its changes are permanent. Writes are possible only while gf5288d enrolls a finger.
+Environment=RPMB=--rpmb=/run/qseecom-supplicant/rpmb
+ExecStartPre=/usr/bin/python3 -I /usr/lib/gf5288d/goodix.py reset
+ExecStart=/usr/libexec/qsee-services/qseecom-supplicant $RPMB ${STATE_DIRECTORY} gfp5288
+RuntimeDirectory=qseecom-supplicant
+RuntimeDirectoryMode=0700
+StateDirectory=qseecom-supplicant
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_SYS_RAWIO
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

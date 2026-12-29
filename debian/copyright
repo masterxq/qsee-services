@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: qsee-services
+
+Files: *
+Copyright: 2026 masterxq
+           magdesign
+           Henry Hiles
+           Dawid Wróbel
+License: GPL-2.0-only
+ On Debian systems the full text is in /usr/share/common-licenses/GPL-2.
+Comment:
+ Derived from https://github.com/magdesign/GF5288 (fpctld and the supplicant),
+ whose supplicant is by Henry Hiles
+ (https://git.federated.nexus/Henry-Hiles/qseecom-supplicant) and has the
+ listeners from gfharness in https://github.com/wrobelda/goodix-fp-spi-linux.

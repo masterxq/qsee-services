@@ -1,0 +1,15 @@
+[Unit]
+Description=Applications of the secure world from the modem partition
+After=modprobe@vfat.service
+Wants=modprobe@vfat.service
+ConditionPathExists=|!/usr/lib/firmware/updates/gfp5288.mdt
+ConditionPathExists=|!/usr/lib/firmware/updates/cmnlib.mdt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/qsee-services/fetch-firmware /usr/lib/firmware/updates cmnlib gfp5288
+PrivateMounts=yes
+PrivateNetwork=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN

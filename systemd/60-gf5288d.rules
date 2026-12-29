@@ -1,0 +1,3 @@
+# Fingerprint sensor of the OnePlus 6: its service starts with the device of the kernel driver, so nothing fails on a
+# kernel without it.
+SUBSYSTEM=="tee", KERNEL=="teepriv[0-9]*", DRIVERS=="qcom_qseecom_tee", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gf5288d.service"

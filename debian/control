@@ -1,0 +1,21 @@
+Source: qsee-services
+Section: utils
+Priority: optional
+Maintainer: masterxq <masterxq@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), python3
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/masterxq/qsee-services
+
+Package: qsee-services
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, python3 (>= 3.11), udev
+Recommends: fprintd
+Description: fingerprint sensor of the OnePlus 6 in the Qualcomm secure world
+ Services that talk to the applications of the secure world (QSEE) of the
+ OnePlus 6 through the QSEECOM driver of the kernel, without parts of Android:
+ the callbacks of these applications, and the Goodix fingerprint sensor for
+ fprintd, whose images and templates stay in the secure world.
+ .
+ The applications themselves are proprietary. They are not part of this
+ package but copied from the modem partition of the phone at the first start.

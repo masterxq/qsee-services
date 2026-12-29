@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+case $1 in
+remove)
+	rm -f /usr/lib/firmware/updates/gfp5288.* /usr/lib/firmware/updates/cmnlib.*
+	;;
+purge)
+	rm -f /usr/lib/firmware/updates/gfp5288.* /usr/lib/firmware/updates/cmnlib.*
+	rm -rf /var/lib/qseecom-supplicant /var/lib/gf5288d
+	;;
+esac
+#DEBHELPER#
+exit 0

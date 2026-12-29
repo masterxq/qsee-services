@@ -1,0 +1,5 @@
+build/qseecom-supplicant usr/libexec/qsee-services
+src/fetch-firmware usr/libexec/qsee-services
+gf5288d/*.py usr/lib/gf5288d
+systemd/*.service usr/lib/systemd/system
+systemd/60-gf5288d.rules usr/lib/udev/rules.d

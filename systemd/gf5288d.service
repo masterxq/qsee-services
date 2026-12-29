@@ -1,0 +1,24 @@
+[Unit]
+Description=Fingerprint sensor of the OnePlus 6
+ConditionFirmware=device-tree-compatible(oneplus,enchilada)
+BindsTo=qseecom-supplicant.service
+After=qseecom-supplicant.service
+Before=fprintd.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I /usr/lib/gf5288d/gf5288d.py ${RUNTIME_DIRECTORY}/socket ${STATE_DIRECTORY} /run/qseecom-supplicant/rpmb
+RuntimeDirectory=gf5288d
+RuntimeDirectoryMode=0700
+StateDirectory=gf5288d
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

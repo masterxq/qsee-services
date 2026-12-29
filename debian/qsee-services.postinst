@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+	udevadm control --reload || true
+	# the old version ends, the new one starts with the device
+	systemctl stop gf5288d.service qseecom-supplicant.service || true
+	udevadm trigger --action=change --subsystem-match=tee || true
+	for dev in /dev/teepriv*; do
+		[ ! -e "$dev" ] || { systemctl start --no-block gf5288d.service || true; break; }
+	done
+	systemctl try-restart fprintd.service || true
+fi
+#DEBHELPER#
+exit 0
