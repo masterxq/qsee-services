@@ -3,7 +3,7 @@
 told line by line on stdin. usage: simulated.py SOCKET STATE RPMB_SOCKET STORE"""
 import json, os, struct, sys, threading, time
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gf5288d")]
-import gpioline, goodix, keymaster, tee
+import gpioline, goodix, keymaster, sensorlines, tee
 
 STORE = sys.argv.pop()
 SENT = []               # all commands (application, command)
@@ -107,7 +107,7 @@ def irq(b):
     return 0
 
 class Line:
-    def __init__(self, *a): self.irq = a[1] == goodix.GPIO_IRQ
+    def __init__(self, *a): self.irq = a[1] == sensorlines.GPIO_IRQ
     def fileno(self): return PIPE[0]
     def set(self, v): pass
     def drain(self):
@@ -135,7 +135,7 @@ def control():
     os._exit(0)
 
 for m in (tee, keymaster, goodix): m.Tee = Tee
-gpioline.Line = Line; gpioline.find_chip = lambda label: "sim"
+gpioline.Line = Line; gpioline.find_chip = lambda label: "sim"; sensorlines.DRIVER = sensorlines.NODE = "/nowhere"
 import gf5288d
 gf5288d.Tee = Tee
 gf5288d.ENROLL_TIMEOUT = float(os.environ.get("ENROLL_TIMEOUT", gf5288d.ENROLL_TIMEOUT))

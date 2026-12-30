@@ -400,6 +400,7 @@ class Server:
             timeout = None
             if op and op.deadline:
                 timeout = max(0, op.deadline - time.monotonic())
+            self.dev.gf.lines.wakeup(isinstance(op, Identify))
             ready = [key.fileobj for key, _ in self.selector.select(timeout)]
             # Clients first: a cancellation counts more than the next image.
             for obj in ready:

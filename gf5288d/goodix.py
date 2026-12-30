@@ -19,12 +19,10 @@ import time
 if __name__ == "__main__":      # python3 -I leaves out the directory of the script
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import gpioline
+import sensorlines
 from tee import App
 
 COMPATIBLE = b"oneplus,enchilada"
-GPIO_CHIP = "3400000.pinctrl"
-GPIO_RESET, GPIO_ENABLE, GPIO_IRQ = 35, 80, 121
 
 OP_USER, OP_KEY = 1, 2
 
@@ -86,18 +84,6 @@ def check(req):
         raise PermissionError("fingerprint command not allowed")
 
 
-def power_reset():
-    chip = gpioline.find_chip(GPIO_CHIP)
-    gpioline.Line(chip, GPIO_ENABLE, "fp-enable", gpioline.FLAG_OUTPUT, 1).close()
-    time.sleep(0.02)
-    reset = gpioline.Line(chip, GPIO_RESET, "fp-reset", gpioline.FLAG_OUTPUT, 1)
-    reset.set(0)
-    time.sleep(0.003)
-    reset.set(1)
-    time.sleep(0.02)
-    reset.close()
-
-
 class Goodix:
     def __init__(self, tee, group, path):
         self.group = group
@@ -105,8 +91,8 @@ class Goodix:
         self.counter = 0
         self.app = App(tee, "gfp5288", check)
         self.shm = tee.shm((IRQ_SIZE + 0xFFF) & ~0xFFF)
-        self.irq = gpioline.Line(gpioline.find_chip(GPIO_CHIP), GPIO_IRQ, "fp-irq",
-                                 gpioline.FLAG_INPUT | gpioline.FLAG_EDGE_RISING)
+        self.lines = sensorlines.find()
+        self.irq = self.lines.interrupts()
 
     def _call(self, cmd, size, op=OP_USER):
         self.counter += 1
@@ -117,7 +103,7 @@ class Goodix:
         err, status = struct.unpack_from("<Ii", rsp)
         # The application asks for a reset in the header, which is a key in OP_KEY.
         if op == OP_USER and self.shm.read(0, 1) != b"\0":
-            power_reset()
+            self.lines.reset()
         return ERR_TA_DEAD if status else err
 
     def _cmd(self, cmd, size, payload=b"", ignore=()):
@@ -130,7 +116,7 @@ class Goodix:
 
     def start(self, key):
         """@key: answer of keymaster to GET_AUTH_TOKEN_KEY"""
-        power_reset()
+        self.lines.reset()
         self._cmd(CMD_DETECT, 0x158)
         self.shm.zero()
         self.shm.write(0, key[:256])
@@ -167,7 +153,7 @@ class Goodix:
             # else: with the finger down it wants to be called again at once
             # with the same buffer, and takes the image then.
         if irq & IRQ_RESET_FAILED:
-            power_reset()
+            self.lines.reset()
         gid, fid, left = struct.unpack("<IIH", self.shm.read(0x44EC8, 10))
         # Set with ERR_NOT_MATCH if the image was too small or poor to judge.
         mistake = self.shm.read(0x6D, 1) != b"\0"
@@ -207,4 +193,4 @@ if __name__ == "__main__":
     with open("/proc/device-tree/compatible", "rb") as f:
         if COMPATIBLE not in f.read().split(b"\0"):
             sys.exit("not a OnePlus 6")
-    power_reset()
+    sensorlines.find().reset()
