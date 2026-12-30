@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """gf5288d with simulated applications (keymaster64, gfp5288), at the level of their messages. Touches and faults are
-told line by line on stdin. usage: simulated.py SOCKET STATE RPMB_SOCKET STORE"""
+told line by line on stdin. usage: simulated.py SOCKET STATE RPMB_SOCKET DIRECTORY STORE"""
 import json, os, struct, sys, threading, time
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gf5288d")]
 import gpioline, goodix, keymaster, sensorlines, tee
+from keymaster64 import Keymaster64, mac
 
 STORE = sys.argv.pop()
 SENT = []               # all commands (application, command)
 FAIL = {}               # command -> error, once; "x!" for good
 STATE = {"gk": 0}
+KM = Keymaster64(os.path.dirname(STORE))
 PIPE = os.pipe()
 QUEUE = []              # events of the sensor that wait
 
@@ -41,15 +43,17 @@ class Tee:
 def km(req, _):
     cmd = struct.unpack_from("<I", req)[0]; SENT.append(("keymaster64", cmd)); e = fail(cmd)
     if e: return struct.pack("<iII", e, 0, 0)
-    if cmd == 0x205: return struct.pack("<iII", 0, 12, 100) + b"K" * 100
-    if cmd == 0x1001: STATE["gk"] += 1; STATE["pin"] = req[32:]; return struct.pack("<iII", 0, 12, 58) + b"H" * 58
-    if cmd == 0x1002:
-        ch = struct.unpack_from("<Q", req, 8)[0]; assert req[32:90] == b"H" * 58
-        return struct.pack("<iII", 0, 12, 69) + struct.pack("<BQ", 0, ch) + bytes(60)
-    return struct.pack("<iII", 0, 0, 0)
+    if cmd == 0x1001 and struct.unpack_from("<I", req, 4)[0] == 70000: STATE["gk"] += 1
+    return KM.command(req)
+
+def token_of(challenge, version=0):
+    """The host has filled in the kind of the token."""
+    aid = load_id(); body = struct.pack("<BQQQ", version, challenge, aid[1], aid[0]) + struct.pack(">IQ", 2, 12345)
+    return body + mac(S["key"], body)
+def load_id(): return json.load(open(STORE + ".id")) if os.path.exists(STORE + ".id") else [int.from_bytes(os.urandom(8), "little"), 0]
 
 # lock: finger down, commands take effect after it has left (next); wait: 1087 is missing after a match
-S = {"op": 0, "left": 0, "ch": 0, "num": 0, "fid": 0, "down": False, "lock": False, "next": 0, "wait": False, "study": False, "studies": 0}
+S = {"key": b"", "owner": 0, "op": 0, "left": 0, "ch": 0, "num": 0, "fid": 0, "down": False, "lock": False, "next": 0, "wait": False, "study": False, "studies": 0}
 def gf(req, b):
     op, cmd = struct.unpack_from("<4xI8xI", req); SENT.append(("gfp5288", cmd)); e = fail(cmd)
     ans = lambda err=0, st=0: struct.pack("<Ii", err, st)
@@ -59,13 +63,17 @@ def gf(req, b):
     if cmd == 1000: QUEUE.clear(); S.update(down=False, op=0, lock=False, wait=False, study=False)      # resets the sensor
     elif cmd == 1006: S["ch"] = int.from_bytes(os.urandom(8), "little"); b.write(0x60, struct.pack("<Q", S["ch"]))
     elif cmd == 1007:
-        assert struct.unpack_from("<Q", b.b, 0x69 + 1)[0] == S["ch"]; S.update(op=1, left=STATE.get("stages", 16), fid=int.from_bytes(os.urandom(4), "little") | 1)
+        token = b.read(0x69, 69); assert struct.unpack_from("<Q", token, 1)[0] == S["ch"]
+        assert mac(S["key"], token[:37]) == token[37:], "token of somebody else"
+        S["owner"] = struct.unpack_from("<Q", token, 9)[0]; S.update(op=1, left=STATE.get("stages", 16), fid=int.from_bytes(os.urandom(4), "little") | 1)
     elif cmd == 1008: S["ch"] = 0
     elif cmd == 1009: S["next" if S["lock"] else "op"] = 0; time.sleep(STATE.get("slow", 0)); say("cancelled")
     elif cmd == 1010:
         k = "next" if S["lock"] else "op"; assert not S[k], "authenticate during an operation"; S[k] = 2; S["num"] = P("<Q", 8)[0]
     elif cmd == 1087: assert S["wait"]; S.update(wait=False, study=True, next=0)
-    elif cmd == 1012: store(load() + [P("<II")[1]])
+    elif cmd == 1011: b.write(0x60, struct.pack("<Q", load_id()[0]))
+    elif cmd == 1012:
+        store(load() + [P("<II")[1]]); json.dump([int.from_bytes(os.urandom(8), "little") | 1, S["owner"]], open(STORE + ".id", "w"))
     elif cmd == 1013:
         f = P("<II")[1]
         if f not in load(): return ans(1047)
@@ -76,7 +84,7 @@ def gf(req, b):
         e = irq(b)
         if QUEUE and not S["down"]: os.write(PIPE[1], b"x")     # the sensor goes on
         return ans(e)
-    elif cmd == 109: assert op == 2 and b.read(12, 100) == b"K" * 100
+    elif cmd == 109: assert op == 2 and b.read(44, 68) == b"K" * 68; S["key"] = b.read(12, 32)
     return ans()
 
 def irq(b):
@@ -103,7 +111,7 @@ def irq(b):
         if not fid: return 1006
         S["wait"] = True; num = S["num"] ^ ev.startswith("stale")
         b.write(0x64, struct.pack("<I", 2)); b.write(0x44EC8, struct.pack("<IIH", 0, fid, 0))
-        b.write(0x44F2C, struct.pack("<BQ", 0, num) + bytes(16) + struct.pack(">I", 2) + bytes(8) + b"M" * 32); return 0
+        assert struct.unpack(">I", b.read(0x44F45, 4))[0] == 2; b.write(0x44F2C, token_of(num)); return 0
     return 0
 
 class Line:
@@ -130,6 +138,7 @@ def control():
         elif w[0] == "store": store([int(x) for x in w[1:]])
         elif w[0] == "sent": say("SENT", json.dumps(SENT)); continue
         elif w[0] == "studies": say("STUDIES", S["studies"], int(S["lock"])); continue
+        elif w[0] == "writes": say("WRITES", KM.writes); continue
         elif w[0] == "gk": say("GK", STATE["gk"]); continue
         say("DONE", line.strip())
     os._exit(0)
@@ -138,6 +147,8 @@ for m in (tee, keymaster, goodix): m.Tee = Tee
 gpioline.Line = Line; gpioline.find_chip = lambda label: "sim"; sensorlines.DRIVER = sensorlines.NODE = "/nowhere"
 import gf5288d
 gf5288d.Tee = Tee
+gf5288d.RETRY = 1, 2
+keymaster.boot_id = lambda: open(os.path.join(os.path.dirname(STORE), "boot_id")).read()
 gf5288d.ENROLL_TIMEOUT = float(os.environ.get("ENROLL_TIMEOUT", gf5288d.ENROLL_TIMEOUT))
 threading.Thread(target=control, daemon=True).start()
 gf5288d.main()

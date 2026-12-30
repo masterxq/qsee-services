@@ -15,10 +15,20 @@ SOCK_SEQPACKET packet:
 There is one operation at a time, others get ERR busy. The answer that ends an
 operation is sent when the application has ended it as well.
 
-usage: gf5288d.py SOCKET STATE_DIRECTORY [RPMB_SOCKET]
+usage: gf5288d.py SOCKET STATE_DIRECTORY [RPMB_SOCKET [DIRECTORY]]
 
 RPMB_SOCKET is the one of qseecom-supplicant that allows writes to RPMB. It is
-connected during ENROLL only, the one operation that needs them.
+connected during ENROLL and commands of Gatekeeper only, which need them.
+
+DIRECTORY gets the sockets gatekeeper.sock, keymaster.sock (see keyhold.py) and
+finger.sock for the backend "android-tee" of keyhold. The last one has:
+
+  STATE             -> OK <authenticator id> [<id> ...] | ERR unavailable
+  AUTH <challenge>  -> TOUCH | NOMATCH ... then MATCH <auth token, hex> | END <reason>
+
+STATE is answered from memory. AUTH ends with its connection. The other socket
+goes first: its requests interrupt AUTH, which continues if the sensor is free
+within GUEST_WAIT seconds and ends with END busy otherwise.
 
 Derived from fpctld, https://github.com/magdesign/GF5288
 """
@@ -34,6 +44,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import goodix  # noqa: E402
+import keyhold  # noqa: E402
 from goodix import Goodix, GoodixError  # noqa: E402
 from keymaster import Keymaster, KeymasterError  # noqa: E402
 from tee import Tee, TeeError  # noqa: E402
@@ -44,6 +55,9 @@ STAGES = 16                     # images the application asks for
 ENROLL_IMAGES = 60              # give up after that many, good and bad
 ENROLL_TIMEOUT = 60             # s without an image
 LIFT_TIMEOUT = 1.5              # s to wait for the finger to leave
+RETRY = 5, 300                  # s until a sensor that failed is started again, at first and at most
+GUEST_WAIT = 2                  # s that AUTH waits for the sensor
+MAX_CLIENTS = 32
 
 FAILURES = (GoodixError, TeeError, OSError, ValueError)
 
@@ -80,16 +94,32 @@ class Record:
 
 
 class RpmbAccess:
-    """The supplicant allows writes to RPMB while this is open."""
+    """The supplicant allows writes to RPMB while this is open. It takes one
+    connection at a time, so whoever needs it shares this one."""
 
     def __init__(self, path):
         self.path = path
         self.sock = None
+        self.users = 0
+
+    def __enter__(self):
+        self.open()
+
+    def __exit__(self, *_):
+        self.close()
 
     def open(self):
-        if not self.path:
-            return
-        self.close()
+        if self.path and not self.users:
+            self._connect()
+        self.users += 1
+
+    def close(self):
+        self.users -= 1
+        if not self.users and self.sock:
+            self.sock.close()
+            self.sock = None
+
+    def _connect(self):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
             sock.settimeout(2)
@@ -101,14 +131,11 @@ class RpmbAccess:
             raise
         self.sock = sock
 
-    def close(self):
-        if self.sock:
-            self.sock.close()
-            self.sock = None
-
 
 class Operation:
-    """A running ENROLL or IDENTIFY"""
+    """A running ENROLL, IDENTIFY or AUTH"""
+
+    FAILED = "ERR hw"
 
     def __init__(self, dev, client):
         self.dev = dev
@@ -148,15 +175,25 @@ class Operation:
 
 
 class Identify(Operation):
+    def __init__(self, dev, client):
+        super().__init__(dev, client)
+        self.number = int.from_bytes(os.urandom(8), "little") | 1
+
     def start(self):
         self.result = None      # to report when the finger has left
-        self.number = int.from_bytes(os.urandom(8), "little") | 1
+        self.deadline = None
         self.gf.authenticate(self.number)
 
     def _no_match(self):
         """One touch is one attempt."""
         self.result = "OK 0"
         self.deadline = time.monotonic() + LIFT_TIMEOUT
+
+    def _bad_image(self, code):
+        self.client.send("ACQ %d" % code)
+
+    def _match(self, event):
+        self.finish("OK %d" % event.fid)
 
     def event(self, event):
         if not self.result:
@@ -180,12 +217,12 @@ class Identify(Operation):
         if event.err in goodix.NO_MATCH:
             self._no_match()
         elif event.err:
-            self.client.send("ACQ %d" % self.quality(event.err))
+            self._bad_image(self.quality(event.err))
         else:
             genuine = self._genuine(event)
             self.dev.matched(event)
             if genuine:
-                self.finish("OK %d" % event.fid)
+                self._match(event)
             else:
                 self._no_match()
 
@@ -208,14 +245,59 @@ class Identify(Operation):
         return not why
 
 
+class Authorize(Identify):
+    """AUTH: any enrolled finger, for the challenge of the client. It can be
+    interrupted and started again."""
+
+    FAILED = "END hw"
+
+    def __init__(self, dev, client, challenge):
+        super().__init__(dev, client)
+        self.number = challenge
+        self.until = None       # waits for the sensor
+
+    def wait(self):
+        self.until = time.monotonic() + GUEST_WAIT
+
+    def _no_match(self):
+        self.client.send("TOUCH")
+        self.client.send("NOMATCH")
+        super()._no_match()
+
+    def _bad_image(self, code):
+        self.client.send("TOUCH")
+
+    def _match(self, event):
+        self.client.send("TOUCH")
+        self.finish("MATCH " + event.token.hex())
+
+    def timeout(self):
+        """The finger has left, wait for the next one."""
+        self.end()
+        self.start()
+
+    def cancel(self):
+        self.finish("END canceled")
+
+    def _genuine(self, event):
+        if not super()._genuine(event):
+            return False
+        if struct.unpack_from("<Q", event.token, 17)[0] == self.dev.authenticator:
+            return True
+        log("match refused: token of another authenticator id")
+        return False
+
+
 class Enroll(Operation):
     def start(self):
         self.images = 0
         self.left = None
+        self.writes = False     # to RPMB, until the end
         if len(self.gf.fingers()) >= goodix.SLOTS:
             self.finish("ERR nospace")
             return
         self.dev.rpmb.open()
+        self.writes = True
         try:
             token = self.dev.keymaster.auth_token(self.gf.pre_enroll())
         except KeymasterError as e:
@@ -239,7 +321,9 @@ class Enroll(Operation):
             try:
                 self.gf.post_enroll()
             finally:
-                self.dev.rpmb.close()
+                if self.writes:
+                    self.writes = False
+                    self.dev.rpmb.close()
 
     def image(self, event):
         self.images += 1
@@ -281,14 +365,27 @@ class Device:
         tee = Tee()
         self.rpmb = RpmbAccess(rpmb_socket)
         self.record = Record(state_dir)
-        self.keymaster = Keymaster(tee, state_dir)
+        self.keymaster = Keymaster(tee, state_dir, self.rpmb)
         self.keymaster.setup()
         self.gf = Goodix(tee, GROUP, GROUP_PATH)
         self.op = None
+        self.guest = None       # AUTH, running or waiting
+        self.pause = RETRY[0]
         self.restart()
 
     def restart(self):
-        self.gf.start(self.keymaster.auth_token_key())
+        """Without the sensor the rest goes on: the PIN depends on it."""
+        self.authenticator, self.state = 0, "ERR unavailable"
+        self.retry = None       # time of the next try while the sensor is not there
+        try:
+            self.gf.start(self.keymaster.auth_token_key())
+        except (*FAILURES, KeymasterError) as e:
+            log("no sensor: %s" % e)
+            self.retry = time.monotonic() + self.pause
+            self.pause = min(2 * self.pause, RETRY[1])
+        else:
+            self.pause = RETRY[0]
+            self.look()
 
     def matched(self, event):
         """The application waits for this after every match, wanted or not."""
@@ -319,9 +416,62 @@ class Device:
             log("interrupt failed: %s" % e)
             self.restart()
 
-    def begin(self, cls, client):
-        self.op = cls(self, client)
-        self.guard(self.op.start)
+    def look(self):
+        """Remember what STATE tells."""
+        self.authenticator, self.state = 0, "ERR unavailable"
+        try:
+            fingers = sorted(self.fingers())
+            if fingers:
+                self.authenticator = self.gf.authenticator_id()
+        except FAILURES as e:
+            log("no state of the fingers: %s" % e)
+        else:
+            self.state = " ".join(str(x) for x in ("OK", self.authenticator, *fingers))
+
+    def begin(self, op):
+        self.op = op
+        self.guard(op.start)
+
+    # AUTH
+
+    def authorize(self, client, challenge):
+        if self.guest or self.retry:
+            client.send("END busy" if self.guest else "END hw")
+            return
+        self.guest = Authorize(self, client, challenge)
+        self.guest.wait()
+
+    def interrupt_guest(self):
+        """For the other socket"""
+        if self.op and self.op is self.guest:
+            self.guard(self._pause)
+
+    def _pause(self):
+        self.op.end()
+        self.op = None
+        self.guest.wait()
+
+    def serve_guest(self):
+        """Give it the sensor if that is free, or tell that it was not."""
+        guest = self.guest
+        if not guest or self.op is guest:
+            return
+        if self.retry:
+            self.guest = None
+            guest.client.send("END hw")
+        elif not self.op:
+            guest.until = None
+            self.begin(guest)
+        elif time.monotonic() >= guest.until:
+            self.guest = None
+            guest.client.send("END busy")
+
+    def leave(self, client):
+        """The client is gone."""
+        if self.op and self.op.client is client:
+            self.guard(self.op.cancel)
+        elif self.guest and self.guest.client is client:
+            self.guest = None
 
     def guard(self, function, *args):
         """Call a function of the operation, end it if the sensor fails."""
@@ -330,15 +480,19 @@ class Device:
             function(*args)
         except FAILURES as e:
             log("operation failed: %s" % e)
-            # The application is in an unknown state. If it cannot be started
-            # again this ends the service.
-            self.op = None
+            # The application is in an unknown state.
+            self._forget(op)
             try:
                 op.end()
             except FAILURES:
                 pass
             self.restart()
-            op.client.send("ERR hw")
+            op.client.send(op.FAILED)
+
+    def _forget(self, op):
+        self.op = None
+        if self.guest is op:
+            self.guest = None
 
     def finish(self, op, answer):
         try:
@@ -348,7 +502,9 @@ class Device:
             if e.err == goodix.ERR_TA_DEAD:
                 raise
             log("while ending the operation: %s" % e)
-        self.op = None
+        self._forget(op)
+        if isinstance(op, Enroll):
+            self.look()
         op.client.send(answer)
 
     def fingers(self):
@@ -358,14 +514,20 @@ class Device:
         return fingers
 
     def delete(self, fingers):
-        for fid in fingers:
-            self.gf.remove(fid)
-            self.record.write(self.record.read() - {fid})
+        try:
+            for fid in fingers:
+                self.gf.remove(fid)
+                self.record.write(self.record.read() - {fid})
+        finally:
+            self.look()
 
 
 class Client:
-    def __init__(self, sock):
+    MAX_REQUEST = 128
+
+    def __init__(self, sock, dev):
         self.sock = sock
+        self.dev = dev
         self.connected = True
 
     def fileno(self):
@@ -373,14 +535,122 @@ class Client:
 
     def send(self, message):
         try:
-            self.sock.send(message.encode(), socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
+            self.sock.send(message.encode() if isinstance(message, str) else message,
+                           socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
         except OSError:
             self.connected = False
 
+    def receive(self):
+        """-> False when the client is gone, or is to go"""
+        try:
+            data = self.sock.recv(self.MAX_REQUEST + 1, socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        return bool(data) and self.request(data) is not False
 
-class Server:
-    def __init__(self, path, dev):
-        self.dev = dev
+    def request(self, data):
+        raise NotImplementedError
+
+    def close(self):
+        self.connected = False
+        self.dev.leave(self)
+        self.sock.close()
+
+
+class SensorClient(Client):
+    """libfprint"""
+
+    def request(self, data):
+        dev = self.dev
+        words = data.decode("ascii", "replace").split()
+        if words not in (["HELLO"], ["CANCEL"]):
+            dev.interrupt_guest()
+        if words == ["HELLO"]:
+            self.send("OK 1 %d" % STAGES)
+        elif words == ["CANCEL"]:
+            if dev.op and dev.op.client is self:
+                dev.guard(dev.op.cancel)
+        elif dev.op:
+            self.send("ERR busy")
+        elif dev.retry and words:
+            self.send("ERR unavailable" if words == ["LIST"] else "ERR hw")
+        elif words == ["ENROLL"]:
+            dev.begin(Enroll(dev, self))
+        elif words == ["IDENTIFY"]:
+            dev.begin(Identify(dev, self))
+        elif words == ["LIST"]:
+            try:
+                fingers = dev.fingers()
+            except FAILURES as e:
+                log("no list of the fingers: %s" % e)
+                self.send("ERR unavailable")
+            else:
+                self.send(" ".join(["OK"] + [str(fid) for fid in sorted(fingers)]))
+        elif len(words) == 2 and words[0] == "DELETE" and words[1].isdecimal() and \
+                int(words[1]) < 1 << 32:
+            fid = int(words[1])
+            try:
+                dev.delete({fid} if fid else set(dev.gf.fingers()) | dev.record.read())
+            except FAILURES as e:
+                log("finger not deleted: %s" % e)
+                self.send("ERR hw")
+            else:
+                self.send("OK")
+        else:
+            self.send("ERR proto")
+
+
+class FingerClient(Client):
+    """keyhold, the sensor"""
+
+    def request(self, data):
+        words = data.decode("ascii", "replace").split()
+        if words == ["STATE"]:
+            self.send(self.dev.state)
+        elif len(words) == 2 and words[0] == "AUTH":
+            if words[1].isdecimal() and 0 < int(words[1]) < 1 << 64:
+                self.dev.authorize(self, int(words[1]))
+            else:
+                self.send("END proto")
+        else:
+            self.send("ERR proto")
+
+
+class KeyholdClient(Client):
+    """keyhold, the rest"""
+
+    MAX_REQUEST = keyhold.MAX_REQUEST
+    PROTOCOL = None
+
+    def __init__(self, sock, dev):
+        super().__init__(sock, dev)
+        self.protocol = self.PROTOCOL(dev.keymaster)
+
+    def request(self, data):
+        answer = self.protocol.answer(data)
+        if answer is None:
+            return False
+        self.send(answer)
+        return True
+
+    def close(self):
+        super().close()
+        self.protocol.close()
+
+
+class GatekeeperClient(KeyholdClient):
+    PROTOCOL = keyhold.Gatekeeper
+
+
+class KeymasterClient(KeyholdClient):
+    PROTOCOL = keyhold.Keymaster
+
+
+class Listener:
+    def __init__(self, path, client):
+        self.client = client
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -390,92 +660,77 @@ class Server:
         self.sock.bind(path)
         os.umask(old)
         self.sock.listen(8)
+
+    def fileno(self):
+        return self.sock.fileno()
+
+
+class Server:
+    def __init__(self, dev, path, directory=None):
+        self.dev = dev
+        self.clients = set()
         self.selector = selectors.DefaultSelector()
-        self.selector.register(self.sock, selectors.EVENT_READ)
         self.selector.register(dev.gf.irq, selectors.EVENT_READ)
+        self.listen(path, SensorClient)
+        if directory:
+            self.listen(os.path.join(directory, "finger.sock"), FingerClient)
+            self.listen(os.path.join(directory, "gatekeeper.sock"), GatekeeperClient)
+            self.listen(os.path.join(directory, "keymaster.sock"), KeymasterClient)
+
+    def listen(self, path, client):
+        self.selector.register(Listener(path, client), selectors.EVENT_READ)
+
+    def timeout(self):
+        op, guest = self.dev.op, self.dev.guest
+        ends = [t for t in (self.dev.retry, op and op.deadline, guest and guest.until) if t]
+        return max(0, min(ends) - time.monotonic()) if ends else None
 
     def run(self):
+        dev = self.dev
         while True:
-            op = self.dev.op
-            timeout = None
-            if op and op.deadline:
-                timeout = max(0, op.deadline - time.monotonic())
-            self.dev.gf.lines.wakeup(isinstance(op, Identify))
-            ready = [key.fileobj for key, _ in self.selector.select(timeout)]
+            dev.gf.lines.wakeup(isinstance(dev.op, Identify))
+            ready = [key.fileobj for key, _ in self.selector.select(self.timeout())]
             # Clients first: a cancellation counts more than the next image.
             for obj in ready:
-                if obj is self.sock:
-                    self.accept()
-                elif isinstance(obj, Client):
-                    self.receive(obj)
-            if self.dev.gf.irq in ready and self.dev.gf.irq.drain():
-                if self.dev.op:
-                    self.dev.guard(self.dev.interrupt)
-                else:
-                    self.dev.idle()
-            op = self.dev.op
+                if isinstance(obj, Listener):
+                    self.accept(obj)
+                elif isinstance(obj, Client) and not obj.receive():
+                    self.clients.discard(obj)
+                    self.selector.unregister(obj)
+                    obj.close()
+            if dev.gf.irq in ready and dev.gf.irq.drain():
+                if dev.op:
+                    dev.guard(dev.interrupt)
+                elif not dev.retry:
+                    dev.idle()
+            op = dev.op
             if op and op.deadline and time.monotonic() >= op.deadline:
-                self.dev.guard(op.timeout)
+                dev.guard(op.timeout)
+            if dev.retry and time.monotonic() >= dev.retry:
+                dev.restart()
+            dev.serve_guest()
 
-    def accept(self):
+    def accept(self, listener):
         try:
-            sock, _ = self.sock.accept()
+            sock, _ = listener.sock.accept()
         except OSError as e:
             if e.errno not in (errno.EAGAIN, errno.ECONNABORTED):
                 raise
             return
-        self.selector.register(Client(sock), selectors.EVENT_READ)
-
-    def receive(self, client):
-        try:
-            data = client.sock.recv(128, socket.MSG_DONTWAIT)
-        except BlockingIOError:
+        if len(self.clients) >= MAX_CLIENTS:
+            sock.close()
             return
-        except OSError:
-            data = b""
-        if data:
-            self.request(client, data.decode("ascii", "replace").split())
-            return
-        client.connected = False
-        self.selector.unregister(client)
-        op = self.dev.op
-        if op and op.client is client:
-            self.dev.guard(op.cancel)
-        client.sock.close()
+        client = listener.client(sock, self.dev)
+        self.clients.add(client)
+        self.selector.register(client, selectors.EVENT_READ)
 
-    def request(self, client, words):
-        dev = self.dev
-        if words == ["HELLO"]:
-            client.send("OK 1 %d" % STAGES)
-        elif words == ["CANCEL"]:
-            if dev.op and dev.op.client is client:
-                dev.guard(dev.op.cancel)
-        elif dev.op:
-            client.send("ERR busy")
-        elif words == ["ENROLL"]:
-            dev.begin(Enroll, client)
-        elif words == ["IDENTIFY"]:
-            dev.begin(Identify, client)
-        elif words == ["LIST"]:
+    def close(self):
+        """Nothing is to stay open in the applications."""
+        for client in self.clients:
             try:
-                fingers = dev.fingers()
+                client.close()
             except FAILURES as e:
-                log("no list of the fingers: %s" % e)
-                client.send("ERR unavailable")
-            else:
-                client.send(" ".join(["OK"] + [str(fid) for fid in sorted(fingers)]))
-        elif len(words) == 2 and words[0] == "DELETE" and words[1].isdecimal() and \
-                int(words[1]) < 1 << 32:
-            fid = int(words[1])
-            try:
-                dev.delete({fid} if fid else set(dev.gf.fingers()) | dev.record.read())
-            except FAILURES as e:
-                log("finger not deleted: %s" % e)
-                client.send("ERR hw")
-            else:
-                client.send("OK")
-        else:
-            client.send("ERR proto")
+                log("while closing: %s" % e)
 
 
 def notify_ready():
@@ -487,18 +742,17 @@ def notify_ready():
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
+    if not 3 <= len(sys.argv) <= 5:
         sys.exit(__doc__)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    dev = Device(*sys.argv[2:])
-    server = Server(sys.argv[1], dev)
+    dev = Device(*sys.argv[2:4])
+    server = Server(dev, sys.argv[1], *sys.argv[4:])
     log("ready")
     notify_ready()
     try:
         server.run()
     finally:
-        if dev.op:
-            dev.op.end()
+        server.close()
 
 
 if __name__ == "__main__":

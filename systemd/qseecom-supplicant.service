@@ -8,7 +8,8 @@ StartLimitBurst=5
 
 [Service]
 Type=notify
-# RPMB is shared with Android and its changes are permanent. Writes are possible only while gf5288d enrolls a finger.
+# RPMB is shared with Android and its changes are permanent. Writes are possible only while gf5288d enrolls a finger or
+# passes a command to Gatekeeper.
 Environment=RPMB=--rpmb=/run/qseecom-supplicant/rpmb
 ExecStartPre=/usr/bin/python3 -I /usr/lib/gf5288d/goodix.py reset
 ExecStart=/usr/libexec/qsee-services/qseecom-supplicant $RPMB ${STATE_DIRECTORY} gfp5288
