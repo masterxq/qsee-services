@@ -688,7 +688,8 @@ class Server:
     def run(self):
         dev = self.dev
         while True:
-            dev.gf.lines.wakeup(isinstance(dev.op, Identify))
+            # Also without a request: the lock screen answers a touch with the reason why a finger does not unlock.
+            dev.gf.lines.wakeup(not dev.retry)
             ready = [key.fileobj for key, _ in self.selector.select(self.timeout())]
             # Clients first: a cancellation counts more than the next image.
             for obj in ready:

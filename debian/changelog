@@ -1,3 +1,10 @@
+qsee-services (0.2.1) forky; urgency=medium
+
+  * A touch wakes the phone also while no finger is asked for, so that the lock
+    screen can say why it does not unlock (PIN needed after a start).
+
+ -- masterxq <masterxq@users.noreply.github.com>  Wed, 30 Dec 2026 09:30:00 +0100
+
 qsee-services (0.2.0) forky; urgency=medium
 
   * gf5288d: Gatekeeper, keys and the finger sensor for keyhold.
